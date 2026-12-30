@@ -23,6 +23,7 @@
 #include "ggml-cuda.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -585,7 +586,182 @@ static bool test_lightning_indexer(ggml_backend_t backend, ggml_type tk, int64_t
     return true;
 }
 
-int main() {
+static bool bench_flash_attn_decode(ggml_backend_t backend, ggml_type tk, ggml_type tv, std::mt19937 & rng) {
+    const int64_t D = 256;
+    const int64_t n_head = 16;
+    const int64_t n_head_kv = 2;
+    const int64_t n_kv = 2048;
+    const int64_t n_batch = 1;
+    const float scale = 1.0f / std::sqrt((float) D);
+
+    std::normal_distribution<float> nd(0.0f, 0.5f);
+    std::vector<float> q_f(D * n_batch * n_head);
+    std::vector<float> k_f(D * n_kv * n_head_kv);
+    std::vector<float> v_f(D * n_kv * n_head_kv);
+    for (auto & x : q_f) x = nd(rng);
+    for (auto & x : k_f) x = nd(rng);
+    for (auto & x : v_f) x = nd(rng);
+
+    std::vector<uint8_t> k_q(ggml_row_size(tk, D) * (size_t) (n_kv * n_head_kv));
+    std::vector<uint8_t> v_q(ggml_row_size(tv, D) * (size_t) (n_kv * n_head_kv));
+    ggml_quantize_chunk(tk, k_f.data(), k_q.data(), 0, n_kv * n_head_kv, D, nullptr);
+    ggml_quantize_chunk(tv, v_f.data(), v_q.data(), 0, n_kv * n_head_kv, D, nullptr);
+    std::vector<ggml_fp16_t> mask_h((size_t) (n_kv * n_batch), ggml_fp32_to_fp16(0.0f));
+
+    const size_t mem = 64 * 1024 * 1024;
+    ggml_init_params params = { mem, nullptr, true };
+    ggml_context * ctx = ggml_init(params);
+    CHECK(ctx != nullptr, "bench_flash_attn_decode ggml_init failed");
+
+    ggml_tensor * t_q    = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, D, n_batch, n_head, 1);
+    ggml_tensor * t_k    = ggml_new_tensor_4d(ctx, tk, D, n_kv, n_head_kv, 1);
+    ggml_tensor * t_v    = ggml_new_tensor_4d(ctx, tv, D, n_kv, n_head_kv, 1);
+    ggml_tensor * t_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv, n_batch, 1, 1);
+    ggml_tensor * op     = ggml_flash_attn_ext(ctx, t_q, t_k, t_v, t_mask, scale, 0.0f, 0.0f);
+
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    if (!buf) { ggml_free(ctx); CHECK(false, "bench_flash_attn_decode alloc failed"); }
+    ggml_backend_tensor_set(t_q,    q_f.data(),    0, q_f.size() * sizeof(float));
+    ggml_backend_tensor_set(t_k,    k_q.data(),    0, k_q.size());
+    ggml_backend_tensor_set(t_v,    v_q.data(),    0, v_q.size());
+    ggml_backend_tensor_set(t_mask, mask_h.data(), 0, mask_h.size() * sizeof(ggml_fp16_t));
+
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, op);
+    const int n_warm = 20, n_iter = 100;
+    bool ok = true;
+    for (int i = 0; i < n_warm && ok; ++i) ok = (ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+    ggml_backend_synchronize(backend);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < n_iter && ok; ++i) ok = (ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+    ggml_backend_synchronize(backend);
+    const auto t1 = std::chrono::steady_clock::now();
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    CHECK(ok, "bench_flash_attn_decode compute failed for %s-%s", ggml_type_name(tk), ggml_type_name(tv));
+    const double us = std::chrono::duration<double, std::micro>(t1 - t0).count() / (double) n_iter;
+    std::printf("BENCH flash_attn_ext %-9s-%-9s (D=256, n_kv=2048, b=1): %7.2f us/iter\n",
+                ggml_type_name(tk), ggml_type_name(tv), us);
+    return true;
+}
+
+static bool bench_flash_attn_rows(ggml_backend_t backend, ggml_type tk, ggml_type tv, std::mt19937 & rng) {
+    const int64_t D = 256;
+    const int64_t n_head = 16;
+    const int64_t n_head_kv = 2;
+    const int64_t n_rows = 8192;
+    const int64_t n_kv = 2048;
+    const float scale = 1.0f / std::sqrt((float) D);
+
+    std::normal_distribution<float> nd(0.0f, 0.5f);
+    std::vector<float> q_f(D * n_head);
+    std::vector<float> k_f(D * n_rows * n_head_kv);
+    std::vector<float> v_f(D * n_rows * n_head_kv);
+    for (auto & x : q_f) x = nd(rng);
+    for (auto & x : k_f) x = nd(rng);
+    for (auto & x : v_f) x = nd(rng);
+
+    std::vector<uint8_t> k_q(ggml_row_size(tk, D) * (size_t) (n_rows * n_head_kv));
+    std::vector<uint8_t> v_q(ggml_row_size(tv, D) * (size_t) (n_rows * n_head_kv));
+    ggml_quantize_chunk(tk, k_f.data(), k_q.data(), 0, n_rows * n_head_kv, D, nullptr);
+    ggml_quantize_chunk(tv, v_f.data(), v_q.data(), 0, n_rows * n_head_kv, D, nullptr);
+
+    std::vector<int32_t> kv_rows((size_t) n_kv);
+    for (int64_t i = 0; i < n_kv; ++i) kv_rows[i] = (int32_t) ((i * 73) % n_rows);
+    std::vector<ggml_fp16_t> mask_h((size_t) n_kv, ggml_fp32_to_fp16(0.0f));
+
+    const size_t mem = 64 * 1024 * 1024;
+    ggml_init_params params = { mem, nullptr, true };
+    ggml_context * ctx = ggml_init(params);
+    CHECK(ctx != nullptr, "bench_flash_attn_rows ggml_init failed");
+
+    ggml_tensor * t_q    = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, D, 1, n_head, 1);
+    ggml_tensor * t_k    = ggml_new_tensor_4d(ctx, tk, D, n_rows, n_head_kv, 1);
+    ggml_tensor * t_v    = ggml_new_tensor_4d(ctx, tv, D, n_rows, n_head_kv, 1);
+    ggml_tensor * t_mask = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, n_kv, 1, 1, 1);
+    ggml_tensor * t_rows = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_kv, 1);
+    ggml_tensor * op     = ggml_flash_attn_ext_rows(ctx, t_q, t_k, t_v, t_mask, t_rows, scale, 0.0f, 0.0f);
+
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    if (!buf) { ggml_free(ctx); CHECK(false, "bench_flash_attn_rows alloc failed"); }
+    ggml_backend_tensor_set(t_q,    q_f.data(),     0, q_f.size() * sizeof(float));
+    ggml_backend_tensor_set(t_k,    k_q.data(),     0, k_q.size());
+    ggml_backend_tensor_set(t_v,    v_q.data(),     0, v_q.size());
+    ggml_backend_tensor_set(t_mask, mask_h.data(),  0, mask_h.size() * sizeof(ggml_fp16_t));
+    ggml_backend_tensor_set(t_rows, kv_rows.data(), 0, kv_rows.size() * sizeof(int32_t));
+
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, op);
+    const int n_warm = 20, n_iter = 100;
+    bool ok = true;
+    for (int i = 0; i < n_warm && ok; ++i) ok = (ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+    ggml_backend_synchronize(backend);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < n_iter && ok; ++i) ok = (ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+    ggml_backend_synchronize(backend);
+    const auto t1 = std::chrono::steady_clock::now();
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    CHECK(ok, "bench_flash_attn_rows compute failed for %s-%s", ggml_type_name(tk), ggml_type_name(tv));
+    const double us = std::chrono::duration<double, std::micro>(t1 - t0).count() / (double) n_iter;
+    std::printf("BENCH flash_attn_ext_rows %-9s-%-9s (D=256, top_k=2048, n_rows=8192): %7.2f us/iter\n",
+                ggml_type_name(tk), ggml_type_name(tv), us);
+    return true;
+}
+
+static bool bench_set_rows(ggml_backend_t backend, ggml_type pt, std::mt19937 & rng) {
+    const int64_t n_dim = 256;
+    const int64_t n_rows = 8192; // 8 MiB F32 input so timings reflect encoder/bandwidth, not launch overhead
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    std::vector<float> data((size_t) (n_dim * n_rows));
+    for (auto & x : data) x = nd(rng);
+
+    const size_t mem = 64 * 1024 * 1024;
+    ggml_init_params params = { mem, nullptr, true };
+    ggml_context * ctx = ggml_init(params);
+    CHECK(ctx != nullptr, "bench_set_rows ggml_init failed");
+
+    ggml_tensor * t_src = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_dim, n_rows);
+    ggml_tensor * t_dst = ggml_new_tensor_2d(ctx, pt, n_dim, n_rows);
+    ggml_tensor * t_idx = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, n_rows);
+    ggml_tensor * op    = ggml_set_rows(ctx, t_dst, t_src, t_idx);
+
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    if (!buf) { ggml_free(ctx); CHECK(false, "bench_set_rows alloc failed"); }
+    std::vector<int64_t> idx((size_t) n_rows);
+    for (int64_t r = 0; r < n_rows; ++r) idx[r] = r;
+    ggml_backend_tensor_set(t_src, data.data(), 0, data.size() * sizeof(float));
+    ggml_backend_tensor_set(t_idx, idx.data(),  0, idx.size() * sizeof(int64_t));
+
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, op);
+    const int n_warm = 20, n_iter = 200;
+    bool ok = true;
+    for (int i = 0; i < n_warm && ok; ++i) ok = (ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+    ggml_backend_synchronize(backend);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < n_iter && ok; ++i) ok = (ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+    ggml_backend_synchronize(backend);
+    const auto t1 = std::chrono::steady_clock::now();
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    CHECK(ok, "bench_set_rows compute failed for %s", ggml_type_name(pt));
+    const double us = std::chrono::duration<double, std::micro>(t1 - t0).count() / (double) n_iter;
+    std::printf("BENCH set_rows %-9s (D=%lld, rows=%lld): %7.2f us/iter\n",
+                ggml_type_name(pt), (long long) n_dim, (long long) n_rows, us);
+    return true;
+}
+
+int main(int argc, char ** argv) {
+    bool run_bench = true;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--no-bench") == 0) {
+            run_bench = false;
+        } else {
+            std::fprintf(stderr, "Usage: %s [--no-bench]\n", argv[0]);
+            return 2;
+        }
+    }
     ggml_backend_t backend = ggml_backend_cuda_init(0);
     if (!backend) {
         std::fprintf(stderr, "FATAL: ggml_backend_cuda_init(0) failed\n");
@@ -639,6 +815,25 @@ int main() {
         test_lightning_indexer(backend, tk, 4,  1,  rng); // vec kernel
         test_lightning_indexer(backend, tk, 4,  16, rng); // tile kernel
         test_lightning_indexer(backend, tk, 16, 4,  rng); // mma kernel
+    }
+
+    if (g_failures == 0 && run_bench) {
+        const std::pair<ggml_type, ggml_type> bench_pairs[] = {
+            { GGML_TYPE_Q8_0,     GGML_TYPE_Q8_0 },
+            { GGML_TYPE_PHASE_Q3, GGML_TYPE_PHASE_Q3 },
+            { GGML_TYPE_PHASE_Q2, GGML_TYPE_PHASE_Q2 },
+            { GGML_TYPE_PHASE_Q2, GGML_TYPE_PHASE_E8 },
+            { GGML_TYPE_PHASE_E8, GGML_TYPE_PHASE_E8 },
+        };
+        for (auto [tk, tv] : bench_pairs) {
+            bench_flash_attn_decode(backend, tk, tv, rng);
+        }
+        for (auto [tk, tv] : bench_pairs) {
+            bench_flash_attn_rows(backend, tk, tv, rng);
+        }
+        for (ggml_type pt : { GGML_TYPE_Q8_0, GGML_TYPE_PHASE_Q3, GGML_TYPE_PHASE_Q2, GGML_TYPE_PHASE_E8 }) {
+            bench_set_rows(backend, pt, rng);
+        }
     }
 
     ggml_backend_free(backend);

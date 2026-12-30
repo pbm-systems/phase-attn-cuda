@@ -46,4 +46,18 @@ PASS lightning_indexer phase_q2 (h=16, b=4): max_abs=0.000978
 PASS lightning_indexer phase_e8 (h=4, b=1): max_abs=0.000000
 PASS lightning_indexer phase_e8 (h=4, b=16): max_abs=0.000348
 PASS lightning_indexer phase_e8 (h=16, b=4): max_abs=0.000850
+BENCH flash_attn_ext q8_0     -q8_0      (D=256, n_kv=2048, b=1):   29.08 us/iter
+BENCH flash_attn_ext phase_q3 -phase_q3  (D=256, n_kv=2048, b=1):   39.33 us/iter
+BENCH flash_attn_ext phase_q2 -phase_q2  (D=256, n_kv=2048, b=1):   32.64 us/iter
+BENCH flash_attn_ext phase_q2 -phase_e8  (D=256, n_kv=2048, b=1):   46.43 us/iter
+BENCH flash_attn_ext phase_e8 -phase_e8  (D=256, n_kv=2048, b=1):   73.50 us/iter
+BENCH flash_attn_ext_rows q8_0     -q8_0      (D=256, top_k=2048, n_rows=8192):   31.13 us/iter
+BENCH flash_attn_ext_rows phase_q3 -phase_q3  (D=256, top_k=2048, n_rows=8192):   42.28 us/iter
+BENCH flash_attn_ext_rows phase_q2 -phase_q2  (D=256, top_k=2048, n_rows=8192):   33.78 us/iter
+BENCH flash_attn_ext_rows phase_q2 -phase_e8  (D=256, top_k=2048, n_rows=8192):   49.86 us/iter
+BENCH flash_attn_ext_rows phase_e8 -phase_e8  (D=256, top_k=2048, n_rows=8192):   66.94 us/iter
+BENCH set_rows q8_0      (D=256, rows=8192):   99.25 us/iter
+BENCH set_rows phase_q3  (D=256, rows=8192):  102.30 us/iter
+BENCH set_rows phase_q2  (D=256, rows=8192):   36.79 us/iter
+BENCH set_rows phase_e8  (D=256, rows=8192):   34.63 us/iter
 ALL PHASEATTN CUDA PARITY CHECKS PASSED

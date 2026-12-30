@@ -1,28 +1,48 @@
 {
-  "schema": "phaseattn.cuda_blackwell_verification.v2",
-  "generated_utc": "2026-12-30T08:55:00Z",
+  "schema": "phaseattn.cuda_blackwell_verification.v3",
+  "generated_utc": "2026-12-30T16:50:00Z",
   "upstream_phaseattn_repo": "jacksonjp0311-gif/phase-attn",
   "upstream_phaseattn_commit": "8ebb5d889f209819e020cd5fb1ddc75bcdc9578b",
   "llamacpp_base_commit": "7b923e60af99239b876f33c192b736623ab573cf",
   "patch_path": "patches/phaseattn_llamacpp_cuda_7b923e60a.patch",
-  "patch_sha256": "fab8c3f20bb65c104606a1752a1d34a8830e9be19fb579bd11dc9e902f8e4d61",
+  "patch_sha256": "5dc0a679c04979d98f63f99b501b23a41b45303d9ac52714a4f7ae6efc4b1590",
   "hardware": {
     "gpus": "2x NVIDIA GeForce RTX 5060 Ti 16 GB (Blackwell, compute capability 12.0)",
     "cuda_toolkit": "13.1.115",
     "cmake_cuda_architectures": "120a-real",
-    "gcc": "15.2.0"
+    "gcc": "15.2.0",
+    "ptxas_fattn_vec_d256_spills": 0,
+    "ptxas_regs_q8_0": "254-255",
+    "ptxas_regs_phase_q3": "239-255",
+    "ptxas_regs_phase_q2": "125-208",
+    "ptxas_regs_phase_q2_e8": "125-204"
   },
   "kernel_parity": {
     "status": "PASS",
     "log_path": "receipts/blackwell_2x5060ti_cuda_parity.log",
-    "log_sha256": "b875e4fdbd8d6689923822a202a07bb4a4c486b21d7f355be8c674792508a259",
+    "log_sha256": "28a1352399b65df4cd3b39cd3ce87c3ab212a3b3ceac503eb5d6d08aa6abe659",
     "cpy_set_rows_get_rows_byte_diffs": 0,
     "flash_attn_ext_max_abs_b1_b2": 0.0,
     "flash_attn_ext_max_abs_b16_causal_nc": 6.5e-05,
     "lightning_indexer_max_abs_b1": 0.0,
-    "lightning_indexer_max_abs_b16": 0.000978
+    "lightning_indexer_max_abs_b16": 0.000978,
+    "bench_us": {
+      "flash_attn_ext_rows_top_k_2048": {
+        "q8_0": 31.13,
+        "phase_q3": 42.28,
+        "phase_q2": 33.78,
+        "phase_q2_e8": 49.86,
+        "phase_e8": 66.94
+      },
+      "set_rows_8192": {
+        "q8_0": 99.25,
+        "phase_q3": 102.3,
+        "phase_q2": 36.79,
+        "phase_e8": 34.63
+      }
+    }
   },
-  "qwen4_35b_294k_sweeps": {
+  "qwen4_35b_294k_sweeps_v2": {
     "ctx_allocated": 294912,
     "slots": 1,
     "tensor_split": "0.88,1.12",
@@ -62,70 +82,70 @@
         ]
       },
       {
-        "id": "phase_q3_idx_q4_0",
+        "id": "phase_q3_idx_q8_0_v2",
         "ctk": "phase_q3",
         "ctv": "phase_q3",
-        "idx": "q4_0",
-        "peak_vram_mib": 26260.0,
-        "vram_freed_mib": 2254.0,
-        "vram_freed_gib": 2.2012,
+        "idx": "q8_0",
+        "peak_vram_mib": 26620.0,
+        "vram_freed_mib": 1894.0,
+        "vram_freed_gib": 1.8496,
         "sweep": [
           {
             "ctx": 8192,
-            "prompt_n": 8755,
-            "decode_tps": 73.704,
-            "prefill_tps": 2886.271,
-            "vram_used_mib": 26244.0
+            "prompt_n": 8760,
+            "decode_tps": 81.864,
+            "prefill_tps": 2879.026,
+            "vram_used_mib": 26604.0
           },
           {
             "ctx": 65536,
-            "prompt_n": 71058,
-            "decode_tps": 67.884,
-            "prefill_tps": 3230.279,
-            "vram_used_mib": 26244.0
+            "prompt_n": 71056,
+            "decode_tps": 75.436,
+            "prefill_tps": 3249.175,
+            "vram_used_mib": 26604.0
           },
           {
             "ctx": 131072,
             "prompt_n": 142905,
-            "decode_tps": 62.332,
-            "prefill_tps": 2887.058,
-            "vram_used_mib": 26260.0
+            "decode_tps": 67.952,
+            "prefill_tps": 2888.327,
+            "vram_used_mib": 26620.0
           }
         ]
       },
       {
-        "id": "phase_q2_e8_idx_q4_0",
+        "id": "phase_q2_e8_idx_q8_0_v2",
         "ctk": "phase_q2",
         "ctv": "phase_e8",
-        "idx": "q4_0",
-        "peak_vram_mib": 25700.0,
-        "vram_freed_mib": 2814.0,
-        "vram_freed_gib": 2.748,
+        "idx": "q8_0",
+        "peak_vram_mib": 26060.0,
+        "vram_freed_mib": 2454.0,
+        "vram_freed_gib": 2.3965,
         "sweep": [
           {
             "ctx": 8192,
-            "prompt_n": 8756,
-            "decode_tps": 65.599,
-            "prefill_tps": 2851.957,
-            "vram_used_mib": 25684.0
+            "prompt_n": 8761,
+            "decode_tps": 83.121,
+            "prefill_tps": 2865.078,
+            "vram_used_mib": 26044.0
           },
           {
             "ctx": 65536,
-            "prompt_n": 71057,
-            "decode_tps": 61.072,
-            "prefill_tps": 3232.149,
-            "vram_used_mib": 25684.0
+            "prompt_n": 71061,
+            "decode_tps": 74.843,
+            "prefill_tps": 3237.738,
+            "vram_used_mib": 26044.0
           },
           {
             "ctx": 131072,
-            "prompt_n": 142903,
-            "decode_tps": 56.58,
-            "prefill_tps": 2871.112,
-            "vram_used_mib": 25700.0
+            "prompt_n": 142906,
+            "decode_tps": 68.054,
+            "prefill_tps": 2889.411,
+            "vram_used_mib": 26060.0
           }
         ]
       }
     ]
   },
-  "receipt_sha256": "e7a55f3ea486057be107abe6ffa3a2e3e3f7bbc047e3fce479900ce437cf1c77"
+  "receipt_sha256": "ef5767d191649eace0e0504bec7a61524c8fb716dca899f2edba3aa06ce29a10"
 }

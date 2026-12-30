@@ -408,7 +408,7 @@ diff --git a/ggml/src/ggml-cuda/fattn-vec-quant.cuh b/ggml/src/ggml-cuda/fattn-v
 index 34f0c46..0e2873c 100644
 --- a/ggml/src/ggml-cuda/fattn-vec-quant.cuh
 +++ b/ggml/src/ggml-cuda/fattn-vec-quant.cuh
-@@ -99,6 +99,40 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_f8_e4m3(
+@@ -99,6 +99,64 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_f8_e4m3(
      return sum;
  }
  
@@ -419,28 +419,52 @@ index 34f0c46..0e2873c 100644
 +    GGML_UNUSED(Q_q8);
 +    GGML_UNUSED(Q_ds_v);
 +    static_assert(D % (nthreads*4) == 0, "bad D/nthreads for phase KQ");
++    static_assert(QK_PHASE_Q3 == 64 && QK_PHASE_Q2 == 64 && QK_PHASE_E8 == 128, "expected PhaseAttn power-of-two block sizes");
 +
 +    float sum = 0.0f;
++    const uint32_t lane_off = (uint32_t) ((threadIdx.x % nthreads) * 4);
 +
 +#pragma unroll
 +    for (int k_KQ_0 = 0; k_KQ_0 < D; k_KQ_0 += nthreads*4) {
++        const uint32_t ui0 = (uint32_t) k_KQ_0 + lane_off;
 +        float k4[4];
-+        const int64_t i0 = k_KQ_0 + (threadIdx.x % nthreads)*4;
++        float d = 0.0f;
 +        if constexpr (type_K == GGML_TYPE_PHASE_Q3) {
-+            dequantize_V_phase_q3<float, 4>(K_c, k4, i0);
++            const block_phase_q3 * x = (const block_phase_q3 *) K_c;
++            const uint32_t ib = ui0 >> 6;
++            const uint32_t iqs = ui0 & 63u;
++            d = __half2float(x[ib].d);
++            phase_q3_decode_quad_unscaled(x[ib], iqs, k4);
 +        } else if constexpr (type_K == GGML_TYPE_PHASE_Q2) {
-+            dequantize_V_phase_q2<float, 4>(K_c, k4, i0);
++            const block_phase_q2 * x = (const block_phase_q2 *) K_c;
++            const uint32_t ib = ui0 >> 6;
++            const uint32_t iqs = ui0 & 63u;
++            d = __half2float(x[ib].d);
++            phase_q2_decode_quad_unscaled(x[ib], iqs, k4);
 +        } else {
-+            dequantize_V_phase_e8<float, 4>(K_c, k4, i0);
++            const block_phase_e8 * x = (const block_phase_e8 *) K_c;
++            const uint32_t ib = ui0 >> 7;
++            const uint32_t iqs = ui0 & 127u;
++            d = __half2float(x[ib].d);
++            phase_e8_decode_quad_unscaled(x[ib].qs[iqs >> 3], (int) (iqs & 4u), k4);
 +        }
-+#pragma unroll
-+        for (int k_KQ_1 = 0; k_KQ_1 < 4; ++k_KQ_1) {
 +#ifdef V_DOT2_F32_F16_AVAILABLE
-+            sum += k4[k_KQ_1] * __half2float(((const half *) Q_v)[k_KQ_0/nthreads + k_KQ_1]);
++        const half2 * q_ptr = (const half2 *) Q_v + k_KQ_0 / (2 * nthreads);
++        const float2 q01 = __half22float2(q_ptr[0]);
++        const float2 q23 = __half22float2(q_ptr[1]);
++        const float q0 = q01.x;
++        const float q1 = q01.y;
++        const float q2 = q23.x;
++        const float q3 = q23.y;
 +#else
-+            sum += k4[k_KQ_1] * ((const float *) Q_v)[k_KQ_0/nthreads + k_KQ_1];
++        const float * q_ptr = (const float *) Q_v + k_KQ_0 / nthreads;
++        const float q0 = q_ptr[0];
++        const float q1 = q_ptr[1];
++        const float q2 = q_ptr[2];
++        const float q3 = q_ptr[3];
 +#endif // V_DOT2_F32_F16_AVAILABLE
-+        }
++        const float dot4 = phase_fma_rn(k4[0], q0, phase_fma_rn(k4[1], q1, phase_fma_rn(k4[2], q2, phase_mul_rn(k4[3], q3))));
++        sum = phase_fma_rn(d, dot4, sum);
 +    }
 +
 +    return sum;
@@ -449,7 +473,7 @@ index 34f0c46..0e2873c 100644
  template<int D, int nthreads>
  static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_q4_0(
      const char * GGML_CUDA_RESTRICT K_c, const void * GGML_CUDA_RESTRICT Q_v, const int * GGML_CUDA_RESTRICT Q_q8, const void * GGML_CUDA_RESTRICT Q_ds_v) {
-@@ -531,6 +565,12 @@ constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
+@@ -531,6 +589,12 @@ constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
          return vec_dot_fattn_vec_KQ_bf16<D, nthreads>;
      } else if constexpr (type_K == GGML_TYPE_F8_E4M3) {
          return vec_dot_fattn_vec_KQ_f8_e4m3<D, nthreads>;
@@ -462,7 +486,7 @@ index 34f0c46..0e2873c 100644
      } else {
          static_assert(type_K == -1, "bad type");
          return nullptr;
-@@ -555,6 +595,12 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
+@@ -555,6 +619,12 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
          return dequantize_V_bf16<float, ne>;
      } else if constexpr (type_V == GGML_TYPE_F8_E4M3) {
          return dequantize_V_f8_e4m3<T, ne>;
@@ -840,10 +864,10 @@ index cedc08c..f8a6871 100644
      }
 diff --git a/ggml/src/ggml-cuda/phaseattn-utils.cuh b/ggml/src/ggml-cuda/phaseattn-utils.cuh
 new file mode 100644
-index 0000000..47acb89
+index 0000000..0000000
 --- /dev/null
 +++ b/ggml/src/ggml-cuda/phaseattn-utils.cuh
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,476 @@
 +// SPDX-License-Identifier: MIT
 +//
 +// Native ggml-cuda device helpers for PhaseAttn v3.0 KV cache formats.
@@ -853,104 +877,35 @@ index 0000000..47acb89
 +//
 +// Bit-exact device counterparts of PhaseAttn v3.0 routines in ggml/src/ggml-quants.c.
 +// All loads/stores on packed block fields stay byte-safe (2-byte aligned structs).
++// Decode paths are branchless and switch-free (zero constant-cache serialization and
++// zero warp divergence across mixed E8 Type-A / Type-B roots).
 +
 +#pragma once
 +
 +#include "common.cuh"
 +#include "ggml-common.h"
 +
++#include <cstring>
 +#include <type_traits>
 +
-+static __device__ __forceinline__ float phase_q3_level(const uint32_t q) {
-+    switch (q & 7u) {
-+        case 0u: return -2.1519457f;
-+        case 1u: return -1.3439092f;
-+        case 2u: return -0.7560052f;
-+        case 3u: return -0.2450942f;
-+        case 4u: return  0.2450942f;
-+        case 5u: return  0.7560052f;
-+        case 6u: return  1.3439092f;
-+        default: return  2.1519457f;
-+    }
++static __device__ __forceinline__ uint32_t phase_float_as_uint(const float x) {
++#if defined(__CUDA_ARCH__)
++    return __float_as_uint(x);
++#else
++    uint32_t u = 0;
++    std::memcpy(&u, &x, sizeof(u));
++    return u;
++#endif
 +}
 +
-+static __device__ __forceinline__ float phase_q2_level(const uint32_t q) {
-+    switch (q & 3u) {
-+        case 0u: return -1.5104176f;
-+        case 1u: return -0.4527800f;
-+        case 2u: return  0.4527800f;
-+        default: return  1.5104176f;
-+    }
-+}
-+
-+static __device__ __forceinline__ uint8_t phase_e8_pair(const uint32_t pid) {
-+    switch (pid) {
-+        case  0u: return 0x01u;
-+        case  1u: return 0x02u;
-+        case  2u: return 0x03u;
-+        case  3u: return 0x04u;
-+        case  4u: return 0x05u;
-+        case  5u: return 0x06u;
-+        case  6u: return 0x07u;
-+        case  7u: return 0x12u;
-+        case  8u: return 0x13u;
-+        case  9u: return 0x14u;
-+        case 10u: return 0x15u;
-+        case 11u: return 0x16u;
-+        case 12u: return 0x17u;
-+        case 13u: return 0x23u;
-+        case 14u: return 0x24u;
-+        case 15u: return 0x25u;
-+        case 16u: return 0x26u;
-+        case 17u: return 0x27u;
-+        case 18u: return 0x34u;
-+        case 19u: return 0x35u;
-+        case 20u: return 0x36u;
-+        case 21u: return 0x37u;
-+        case 22u: return 0x45u;
-+        case 23u: return 0x46u;
-+        case 24u: return 0x47u;
-+        case 25u: return 0x56u;
-+        case 26u: return 0x57u;
-+        default:  return 0x67u;
-+    }
-+}
-+
-+static __device__ __forceinline__ uint32_t phase_q3_quant_elem(const float z) {
-+    if (z >= 0.0f) {
-+        if (z >= 1.0499572f) {
-+            return (z >= 1.7479274f) ? 7u : 6u;
-+        }
-+        return (z >= 0.5005497f) ? 5u : 4u;
-+    }
-+    if (z >= -1.0499572f) {
-+        return (z >= -0.5005497f) ? 3u : 2u;
-+    }
-+    return (z >= -1.7479274f) ? 1u : 0u;
-+}
-+
-+static __device__ __forceinline__ uint32_t phase_q2_quant_elem(const float z) {
-+    return (z < -0.9815988f) ? 0u : (z < 0.0f ? 1u : (z < 0.9815988f ? 2u : 3u));
-+}
-+
-+static __device__ __forceinline__ float phase_e8_coord_unit(const uint32_t idx, const int c) {
-+    constexpr float inv_s2 = 0.7071067811865475f;
-+    constexpr float inv_s8 = 0.3535533905932738f;
-+    if (idx < 112u) {
-+        const uint8_t pair = phase_e8_pair(idx >> 2);
-+        const int a = pair >> 4;
-+        const int b = pair & 0xF;
-+        if (c == a) {
-+            return (idx & 1u) ? -inv_s2 : inv_s2;
-+        }
-+        if (c == b) {
-+            return (idx & 2u) ? -inv_s2 : inv_s2;
-+        }
-+        return 0.0f;
-+    }
-+    const uint32_t m = (idx - 112u) & 0x7Fu;
-+    const uint32_t bit = (c < 7) ? ((m >> c) & 1u) : ((uint32_t) __popc(m) & 1u);
-+    return bit ? -inv_s8 : inv_s8;
++static __device__ __forceinline__ float phase_uint_as_float(const uint32_t u) {
++#if defined(__CUDA_ARCH__)
++    return __uint_as_float(u);
++#else
++    float x = 0.0f;
++    std::memcpy(&x, &u, sizeof(x));
++    return x;
++#endif
 +}
 +
 +// IEEE round-to-nearest helpers prevent -use_fast_math drift against ggml-quants.c.
@@ -984,6 +939,138 @@ index 0000000..47acb89
 +#else
 +    return a + b;
 +#endif
++}
++
++static __device__ __forceinline__ float phase_fma_rn(const float a, const float b, const float c) {
++#if defined(__CUDA_ARCH__)
++    return __fmaf_rn(a, b, c);
++#else
++    return fmaf(a, b, c);
++#endif
++}
++
++// Branchless odd-symmetric 3-bit Gaussian Lloyd-Max decode (zero switch, zero memory LUT).
++static __device__ __forceinline__ float phase_q3_level(const uint32_t q) {
++    const uint32_t u = q & 7u;
++    const uint32_t lo = u & 3u;
++    const uint32_t mag_i = (u & 4u) ? lo : (lo ^ 3u);
++    const float m0 = (mag_i & 1u) ? 0.7560052f : 0.2450942f;
++    const float m1 = (mag_i & 1u) ? 2.1519457f : 1.3439092f;
++    const float m  = (mag_i & 2u) ? m1 : m0;
++    const uint32_t sign = ((~u) & 4u) << 29;
++    return phase_uint_as_float(phase_float_as_uint(m) | sign);
++}
++
++// Branchless odd-symmetric 2-bit Gaussian Lloyd-Max decode (zero switch, ~8 bit/select ops).
++static __device__ __forceinline__ float phase_q2_level(const uint32_t q) {
++    const uint32_t u = q & 3u;
++    const bool outer = (((u ^ (u >> 1)) & 1u) == 0u);
++    const float m = outer ? 1.5104176f : 0.4527800f;
++    const uint32_t sign = ((~u) & 2u) << 30;
++    return phase_uint_as_float(phase_float_as_uint(m) | sign);
++}
++
++// Switch-free, memory-free inverse triangular map for the 28 E8 Type-A coordinate pairs (0..27).
++// Caller must pass pid < 28u (clamped in callers to avoid UB for Type-B indices >= 112).
++static __device__ __forceinline__ void phase_e8_pair_ab(const uint32_t pid, uint32_t & a, uint32_t & b) {
++    a = (uint32_t) (pid >= 7u)  + (uint32_t) (pid >= 13u)
++      + (uint32_t) (pid >= 18u) + (uint32_t) (pid >= 22u)
++      + (uint32_t) (pid >= 25u) + (uint32_t) (pid >= 27u);
++    b = pid + a + 1u - ((a * (15u - a)) >> 1);
++}
++
++static __device__ __forceinline__ uint32_t phase_q3_quant_elem(const float z) {
++    if (z >= 0.0f) {
++        if (z >= 1.0499572f) {
++            return (z >= 1.7479274f) ? 7u : 6u;
++        }
++        return (z >= 0.5005497f) ? 5u : 4u;
++    }
++    if (z >= -1.0499572f) {
++        return (z >= -0.5005497f) ? 3u : 2u;
++    }
++    return (z >= -1.7479274f) ? 1u : 0u;
++}
++
++static __device__ __forceinline__ uint32_t phase_q2_quant_elem(const float z) {
++    return (z < -0.9815988f) ? 0u : (z < 0.0f ? 1u : (z < 0.9815988f ? 2u : 3u));
++}
++
++// Branchless single-coordinate E8 root decode (zero switch, zero warp divergence, 0 <= c < 8).
++static __device__ __forceinline__ float phase_e8_coord_unit(const uint32_t idx, const int c) {
++    constexpr float inv_s2 = 0.7071067811865475f;
++    constexpr float inv_s8 = 0.3535533905932738f;
++    const uint32_t cu = (uint32_t) c;
++    const uint32_t pid = idx >> 2;
++
++    uint32_t a = 0u, b = 0u;
++    phase_e8_pair_ab(pid < 28u ? pid : 0u, a, b);
++    const uint32_t va = phase_float_as_uint(inv_s2) | ((idx & 1u) << 31);
++    const uint32_t vb = phase_float_as_uint(inv_s2) | (((idx >> 1) & 1u) << 31);
++    const uint32_t out_a = ((cu == a) ? va : 0u) | ((cu == b) ? vb : 0u);
++
++    const uint32_t m = (idx - 112u) & 0x7Fu;
++    const uint32_t full_mask = m | (((uint32_t) __popc(m) & 1u) << 7);
++    const uint32_t out_b = phase_float_as_uint(inv_s8) | (((full_mask >> cu) & 1u) << 31);
++
++    return phase_uint_as_float((idx >= 112u) ? out_b : out_a);
++}
++
++// Branchless 4-element E8 decode for aligned half-subvectors (c0 in {0, 4}).
++// Clamps pid < 28u before phase_e8_pair_ab so a in [0,6] and b in [1,7] (zero shift-width UB
++// on Type-B roots idx >= 112). Zero warp divergence between Type-A & Type-B roots.
++static __device__ __forceinline__ void phase_e8_decode_quad_unscaled(const uint32_t idx, const int c0, float out[4]) {
++    constexpr float inv_s2 = 0.7071067811865475f;
++    constexpr float inv_s8 = 0.3535533905932738f;
++    const uint32_t s2_bits = phase_float_as_uint(inv_s2);
++    const uint32_t s8_bits = phase_float_as_uint(inv_s8);
++    const uint32_t base = (uint32_t) c0;
++    const uint32_t pid = idx >> 2;
++
++    uint32_t a = 0u, b = 0u;
++    phase_e8_pair_ab(pid < 28u ? pid : 0u, a, b);
++    const uint32_t va = s2_bits | ((idx & 1u) << 31);
++    const uint32_t vb = s2_bits | (((idx >> 1) & 1u) << 31);
++    const uint32_t eq_a = (1u << a) >> base;
++    const uint32_t eq_b = (1u << b) >> base;
++
++    const uint32_t m = (idx - 112u) & 0x7Fu;
++    const uint32_t full_mask = m | (((uint32_t) __popc(m) & 1u) << 7);
++    const uint32_t b_bits = full_mask >> base;
++    const bool is_b = (idx >= 112u);
++
++#pragma unroll
++    for (int k = 0; k < 4; ++k) {
++        const uint32_t bit = 1u << k;
++        const uint32_t out_a = ((eq_a & bit) ? va : 0u) | ((eq_b & bit) ? vb : 0u);
++        const uint32_t out_b = s8_bits | (((b_bits >> k) & 1u) << 31);
++        out[k] = phase_uint_as_float(is_b ? out_b : out_a);
++    }
++}
++
++// Precondition: (iqs & 3) == 0 and 0 <= iqs <= QK_PHASE_Q3 - 4.
++static __device__ __forceinline__ void phase_q3_decode_quad_unscaled(
++    const block_phase_q3 & blk, const uint32_t iqs, float out[4]
++) {
++    const uint32_t ql_b = blk.ql[iqs >> 2];
++    const uint32_t qh_b = (uint32_t) (blk.qh[iqs >> 3] >> (iqs & 4u));
++#pragma unroll
++    for (int k = 0; k < 4; ++k) {
++        const uint32_t lo = (ql_b >> (k << 1)) & 3u;
++        const uint32_t hi = (qh_b >> k) & 1u;
++        out[k] = phase_q3_level(lo | (hi << 2));
++    }
++}
++
++// Precondition: (iqs & 3) == 0 and 0 <= iqs <= QK_PHASE_Q2 - 4.
++static __device__ __forceinline__ void phase_q2_decode_quad_unscaled(
++    const block_phase_q2 & blk, const uint32_t iqs, float out[4]
++) {
++    const uint32_t qs_b = blk.qs[iqs >> 2];
++#pragma unroll
++    for (int k = 0; k < 4; ++k) {
++        out[k] = phase_q2_level((qs_b >> (k << 1)) & 3u);
++    }
 +}
 +
 +static __device__ __forceinline__ void quantize_f32_phase_q3_block(const float * __restrict__ x, block_phase_q3 * __restrict__ y) {
@@ -1049,6 +1136,7 @@ index 0000000..47acb89
 +    y->d = __float2half_rn(d);
 +}
 +
++// Single-pass Conway-Sloane O(8) E8 Gosset encoder (preserves exact ggml-quants.c RN order).
 +static __device__ __forceinline__ void quantize_f32_phase_e8_block(const float * __restrict__ x, block_phase_e8 * __restrict__ y) {
 +    constexpr float inv_s2 = 0.7071067811865475f;
 +    constexpr float inv_s8 = 0.3535533905932738f;
@@ -1058,14 +1146,27 @@ index 0000000..47acb89
 +    for (int s = 0; s < 16; ++s) {
 +        const float * v = x + s * 8;
 +
++        const float av0 = fabsf(v[0]);
++        const float av1 = fabsf(v[1]);
 +        int i0 = 0;
 +        int i1 = 1;
-+        float a0 = fabsf(v[0]);
-+        float a1 = fabsf(v[1]);
-+        if (a1 > a0) {
-+            const int ti = i0; i0 = i1; i1 = ti;
-+            const float ta = a0; a0 = a1; a1 = ta;
++        float a0 = av0;
++        float a1 = av1;
++        if (av1 > av0) {
++            i0 = 1; i1 = 0;
++            a0 = av1; a1 = av0;
 +        }
++
++        float sum_abs = phase_add_rn(av0, av1);
++        float min_abs = av0;
++        int min_c = 0;
++        if (av1 < min_abs) {
++            min_abs = av1;
++            min_c = 1;
++        }
++        int neg_cnt = (v[0] < 0.0f ? 1 : 0) + (v[1] < 0.0f ? 1 : 0);
++        uint32_t mask = (v[0] < 0.0f ? 1u : 0u) | (v[1] < 0.0f ? 2u : 0u);
++
 +#pragma unroll
 +        for (int c = 2; c < 8; ++c) {
 +            const float ac = fabsf(v[c]);
@@ -1075,17 +1176,6 @@ index 0000000..47acb89
 +            } else if (ac > a1) {
 +                a1 = ac; i1 = c;
 +            }
-+        }
-+        const float score_a = phase_mul_rn(phase_add_rn(a0, a1), inv_s2);
-+
-+        float sum_abs = 0.0f;
-+        float min_abs = fabsf(v[0]);
-+        int min_c = 0;
-+        int neg_cnt = 0;
-+        uint32_t mask = 0u;
-+#pragma unroll
-+        for (int c = 0; c < 8; ++c) {
-+            const float ac = fabsf(v[c]);
 +            sum_abs = phase_add_rn(sum_abs, ac);
 +            if (ac < min_abs) {
 +                min_abs = ac;
@@ -1096,6 +1186,8 @@ index 0000000..47acb89
 +                mask |= (1u << c);
 +            }
 +        }
++
++        const float score_a = phase_mul_rn(phase_add_rn(a0, a1), inv_s2);
 +        float score_b = phase_mul_rn(sum_abs, inv_s8);
 +        if ((neg_cnt & 1) != 0) {
 +            score_b = phase_mul_rn(phase_add_rn(sum_abs, -phase_mul_rn(2.0f, min_abs)), inv_s8);
@@ -1115,7 +1207,7 @@ index 0000000..47acb89
 +            sum_xq = phase_add_rn(sum_xq, score_b);
 +        }
 +    }
-+    y->d = __float2half_rn(sum_xq * (1.0f / 16.0f));
++    y->d = __float2half_rn(phase_mul_rn(sum_xq, 1.0f / 16.0f));
 +}
 +
 +static __device__ __forceinline__ void dequantize_phase_q3_pair(const void * vx, const int64_t ib, const int iqs, float2 & v) {
@@ -1170,18 +1262,29 @@ index 0000000..47acb89
 +template <typename T, int ne>
 +static __device__ __forceinline__ void dequantize_V_phase_q3_impl(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
 +    static_assert(ne == 2 || ne == 4, "bad ne");
++    static_assert(QK_PHASE_Q3 == 64, "expected QK_PHASE_Q3 == 64");
 +    const block_phase_q3 * x = (const block_phase_q3 *) vx;
-+    const int64_t ib = i0 / QK_PHASE_Q3;
-+    const int iqs = i0 % QK_PHASE_Q3;
++    const uint32_t ui0 = (uint32_t) i0;
++    const uint32_t ib = ui0 >> 6;
++    const uint32_t iqs = ui0 & 63u;
 +    const float d = __half2float(x[ib].d);
++    if constexpr (ne == 4) {
++        if ((iqs & 3u) == 0u) {
++            float u[4];
++            phase_q3_decode_quad_unscaled(x[ib], iqs, u);
++            phase_store_pair<T>(dst, 0, d * u[0], d * u[1]);
++            phase_store_pair<T>(dst, 2, d * u[2], d * u[3]);
++            return;
++        }
++    }
 +#pragma unroll
 +    for (int l = 0; l < ne; l += 2) {
-+        const int j0 = iqs + l;
-+        const int j1 = iqs + l + 1;
-+        const uint32_t lo0 = (x[ib].ql[j0 >> 2] >> ((j0 & 3) << 1)) & 3u;
-+        const uint32_t hi0 = (x[ib].qh[j0 >> 3] >> (j0 & 7)) & 1u;
-+        const uint32_t lo1 = (x[ib].ql[j1 >> 2] >> ((j1 & 3) << 1)) & 3u;
-+        const uint32_t hi1 = (x[ib].qh[j1 >> 3] >> (j1 & 7)) & 1u;
++        const uint32_t j0 = iqs + (uint32_t) l;
++        const uint32_t j1 = j0 + 1u;
++        const uint32_t lo0 = (x[ib].ql[j0 >> 2] >> ((j0 & 3u) << 1)) & 3u;
++        const uint32_t hi0 = (x[ib].qh[j0 >> 3] >> (j0 & 7u)) & 1u;
++        const uint32_t lo1 = (x[ib].ql[j1 >> 2] >> ((j1 & 3u) << 1)) & 3u;
++        const uint32_t hi1 = (x[ib].qh[j1 >> 3] >> (j1 & 7u)) & 1u;
 +        phase_store_pair<T>(dst, l, d * phase_q3_level(lo0 | (hi0 << 2)), d * phase_q3_level(lo1 | (hi1 << 2)));
 +    }
 +}
@@ -1189,16 +1292,27 @@ index 0000000..47acb89
 +template <typename T, int ne>
 +static __device__ __forceinline__ void dequantize_V_phase_q2_impl(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
 +    static_assert(ne == 2 || ne == 4, "bad ne");
++    static_assert(QK_PHASE_Q2 == 64, "expected QK_PHASE_Q2 == 64");
 +    const block_phase_q2 * x = (const block_phase_q2 *) vx;
-+    const int64_t ib = i0 / QK_PHASE_Q2;
-+    const int iqs = i0 % QK_PHASE_Q2;
++    const uint32_t ui0 = (uint32_t) i0;
++    const uint32_t ib = ui0 >> 6;
++    const uint32_t iqs = ui0 & 63u;
 +    const float d = __half2float(x[ib].d);
++    if constexpr (ne == 4) {
++        if ((iqs & 3u) == 0u) {
++            float u[4];
++            phase_q2_decode_quad_unscaled(x[ib], iqs, u);
++            phase_store_pair<T>(dst, 0, d * u[0], d * u[1]);
++            phase_store_pair<T>(dst, 2, d * u[2], d * u[3]);
++            return;
++        }
++    }
 +#pragma unroll
 +    for (int l = 0; l < ne; l += 2) {
-+        const int j0 = iqs + l;
-+        const int j1 = iqs + l + 1;
-+        const uint32_t q0 = (x[ib].qs[j0 >> 2] >> ((j0 & 3) << 1)) & 3u;
-+        const uint32_t q1 = (x[ib].qs[j1 >> 2] >> ((j1 & 3) << 1)) & 3u;
++        const uint32_t j0 = iqs + (uint32_t) l;
++        const uint32_t j1 = j0 + 1u;
++        const uint32_t q0 = (x[ib].qs[j0 >> 2] >> ((j0 & 3u) << 1)) & 3u;
++        const uint32_t q1 = (x[ib].qs[j1 >> 2] >> ((j1 & 3u) << 1)) & 3u;
 +        phase_store_pair<T>(dst, l, d * phase_q2_level(q0), d * phase_q2_level(q1));
 +    }
 +}
@@ -1206,17 +1320,28 @@ index 0000000..47acb89
 +template <typename T, int ne>
 +static __device__ __forceinline__ void dequantize_V_phase_e8_impl(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
 +    static_assert(ne == 2 || ne == 4, "bad ne");
++    static_assert(QK_PHASE_E8 == 128, "expected QK_PHASE_E8 == 128");
 +    const block_phase_e8 * x = (const block_phase_e8 *) vx;
-+    const int64_t ib = i0 / QK_PHASE_E8;
-+    const int iqs = i0 % QK_PHASE_E8;
++    const uint32_t ui0 = (uint32_t) i0;
++    const uint32_t ib = ui0 >> 7;
++    const uint32_t iqs = ui0 & 127u;
 +    const float d = __half2float(x[ib].d);
++    if constexpr (ne == 4) {
++        if ((iqs & 3u) == 0u) {
++            float u[4];
++            phase_e8_decode_quad_unscaled(x[ib].qs[iqs >> 3], (int) (iqs & 4u), u);
++            phase_store_pair<T>(dst, 0, d * u[0], d * u[1]);
++            phase_store_pair<T>(dst, 2, d * u[2], d * u[3]);
++            return;
++        }
++    }
 +#pragma unroll
 +    for (int l = 0; l < ne; l += 2) {
-+        const int j0 = iqs + l;
-+        const int j1 = iqs + l + 1;
++        const uint32_t j0 = iqs + (uint32_t) l;
++        const uint32_t j1 = j0 + 1u;
 +        const uint32_t idx0 = x[ib].qs[j0 >> 3];
 +        const uint32_t idx1 = x[ib].qs[j1 >> 3];
-+        phase_store_pair<T>(dst, l, d * phase_e8_coord_unit(idx0, j0 & 7), d * phase_e8_coord_unit(idx1, j1 & 7));
++        phase_store_pair<T>(dst, l, d * phase_e8_coord_unit(idx0, (int) (j0 & 7u)), d * phase_e8_coord_unit(idx1, (int) (j1 & 7u)));
 +    }
 +}
 diff --git a/ggml/src/ggml-cuda/set-rows.cu b/ggml/src/ggml-cuda/set-rows.cu
@@ -2446,7 +2571,7 @@ index 7acee23..b848dae 100644
      std::map<ggml_backend_buffer_type_t, ggml_context_ptr> ctx_map;
      for (auto & layer : layers) {
          for (bool is_k : { true, false }) {
-@@ -419,6 +432,95 @@ void llama_kv_cache::init_rotation(const char * name_tag) {
+@@ -419,6 +432,119 @@ void llama_kv_cache::init_rotation(const char * name_tag) {
              }
          }
      }
@@ -2462,8 +2587,15 @@ index 7acee23..b848dae 100644
 +                    __func__, env_vmean);
 +            return;
 +        }
++        struct phase_vmean_rec {
++            int32_t hkv = 0;
++            int32_t hd = 0;
++            std::vector<float> data;
++        };
 +        uint32_t magic = 0, n_rec = 0;
-+        std::map<int32_t, std::vector<float>> vmean_map;
++        std::map<int32_t, phase_vmean_rec> vmean_map;
++        uint64_t total_floats = 0;
++        constexpr uint64_t max_total_floats = 64ull * 1024ull * 1024ull; // 256 MiB cap
 +        bool ok = (fread(&magic, 4, 1, fp) == 1 && magic == 0x5048564Du &&
 +                   fread(&n_rec, 4, 1, fp) == 1 && n_rec <= 4096u);
 +        if (!ok) {
@@ -2476,12 +2608,27 @@ index 7acee23..b848dae 100644
 +                    ok = false;
 +                    break;
 +                }
-+                std::vector<float> buf((size_t) hkv_r * (size_t) hd_r);
++                const uint64_t rec_n = (uint64_t) hkv_r * (uint64_t) hd_r;
++                if (total_floats + rec_n > max_total_floats) {
++                    ok = false;
++                    break;
++                }
++                total_floats += rec_n;
++                std::vector<float> buf((size_t) rec_n);
 +                if (fread(buf.data(), sizeof(float), buf.size(), fp) != buf.size()) {
 +                    ok = false;
 +                    break;
 +                }
-+                vmean_map[il_r] = std::move(buf);
++                for (float v : buf) {
++                    if (!std::isfinite(v)) {
++                        ok = false;
++                        break;
++                    }
++                }
++                if (!ok || !vmean_map.emplace(il_r, phase_vmean_rec{ hkv_r, hd_r, std::move(buf) }).second) {
++                    ok = false;
++                    break;
++                }
 +            }
 +            if (!ok) {
 +                vmean_map.clear();
@@ -2500,7 +2647,9 @@ index 7acee23..b848dae 100644
 +            const int64_t hd  = hparams.n_embd_head_v(layer.il);
 +            const int64_t hkv = hparams.n_head_kv(layer.il);
 +            const int64_t hq  = hparams.n_head(layer.il);
-+            if (hkv <= 0 || hq <= 0 || hq % hkv != 0 || (int64_t) it->second.size() != hd * hkv) continue;
++            if (hkv <= 0 || hq <= 0 || hq % hkv != 0 ||
++                it->second.hkv != hkv || it->second.hd != hd ||
++                (int64_t) it->second.data.size() != hd * hkv) continue;
 +            const auto buft = ggml_backend_buffer_get_type(layer.v->buffer);
 +            auto & c = vm_ctx_map[buft];
 +            if (!c) {
@@ -2522,7 +2671,7 @@ index 7acee23..b848dae 100644
 +        int loaded = 0;
 +        for (auto & layer : layers) {
 +            if (!layer.v_mean_kv || !layer.v_mean_q) continue;
-+            const auto & src = vmean_map.at((int32_t) layer.il);
++            const auto & src = vmean_map.at((int32_t) layer.il).data;
 +            const int64_t hd  = hparams.n_embd_head_v(layer.il);
 +            const int64_t hkv = hparams.n_head_kv(layer.il);
 +            const int64_t hq  = hparams.n_head(layer.il);
@@ -2542,7 +2691,7 @@ index 7acee23..b848dae 100644
  }
  
  void llama_kv_cache::clear(bool data) {
-@@ -1629,6 +1731,22 @@ std::vector<ggml_tensor *> llama_kv_cache::get_v_rot() const {
+@@ -1629,6 +1755,22 @@ std::vector<ggml_tensor *> llama_kv_cache::get_v_rot() const {
      return res;
  }
  
@@ -2565,7 +2714,7 @@ index 7acee23..b848dae 100644
  void llama_kv_cache::set_input_k_idxs(ggml_tensor * dst, const llama_ubatch * ubatch, const slot_info & sinfo) const {
      const uint32_t n_tokens = ubatch->n_tokens;
      GGML_ASSERT(n_tokens == (int64_t) sinfo.size()*sinfo.n_stream());
-@@ -3260,6 +3378,14 @@ std::vector<ggml_tensor *> llama_kv_cache_context::get_v_rot() const {
+@@ -3260,6 +3402,14 @@ std::vector<ggml_tensor *> llama_kv_cache_context::get_v_rot() const {
      return kv->get_v_rot();
  }
  
@@ -2624,15 +2773,15 @@ index 3866d59..c18cfc1 100644
  #include <iterator>
  #include <stdexcept>
  #include <type_traits>
-@@ -63,10 +65,26 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+@@ -63,10 +65,30 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
          hparams_idx.n_embd_head_k_mla_impl = model.hparams.indexer_head_size;
          hparams_idx.n_embd_head_v_mla_impl = model.hparams.indexer_head_size;
  
 -        LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
 +        ggml_type idx_type_k = type_k;
-+        if (type_k == GGML_TYPE_PHASE_Q2 || type_k == GGML_TYPE_PHASE_E8 ||
++        if (type_k == GGML_TYPE_PHASE_Q3 || type_k == GGML_TYPE_PHASE_Q2 || type_k == GGML_TYPE_PHASE_E8 ||
 +            type_k == GGML_TYPE_Q2_0     || type_k == GGML_TYPE_Q1_0) {
-+            // PhaseAttn QSA Indexer protection: ultra-low-bit main KV keeps QSA indexer accurate
++            // PhaseAttn QSA Indexer protection: low-bit main KV keeps QSA indexer accurate
 +            idx_type_k = GGML_TYPE_Q8_0;
 +        }
 +        if (const char * env_idx = getenv("PHASEATTN_IDX_TYPE")) {
@@ -2642,6 +2791,10 @@ index 3866d59..c18cfc1 100644
 +            else if (strcmp(env_idx, "phase_q3") == 0) idx_type_k = GGML_TYPE_PHASE_Q3;
 +            else if (strcmp(env_idx, "phase_q2") == 0) idx_type_k = GGML_TYPE_PHASE_Q2;
 +            else if (strcmp(env_idx, "phase_e8") == 0) idx_type_k = GGML_TYPE_PHASE_E8;
++            else {
++                LLAMA_LOG_WARN("%s: unrecognized PHASEATTN_IDX_TYPE='%s'; keeping %s\n",
++                        __func__, env_idx, ggml_type_name(idx_type_k));
++            }
 +        }
 +
 +        LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells, type_k = %s (main type_k = %s)\n",
