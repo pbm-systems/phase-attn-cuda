@@ -1,0 +1,49 @@
+ggml_cuda_init: found 2 CUDA devices (Total VRAM: 31696 MiB):
+  Device 0: NVIDIA GeForce RTX 5060 Ti, compute capability 12.0, VMM: yes, VRAM: 15849 MiB
+  Device 1: NVIDIA GeForce RTX 5060 Ti, compute capability 12.0, VMM: yes, VRAM: 15846 MiB
+PASS supports_op alignment guards
+PASS cpy/set_rows(i64,i32,bf16)/get_rows phase_q3: 0 byte diffs, max_iso_dq_err=0
+PASS cpy/set_rows(i64,i32,bf16)/get_rows phase_q2: 0 byte diffs, max_iso_dq_err=0
+PASS cpy/set_rows(i64,i32,bf16)/get_rows phase_e8: 0 byte diffs, max_iso_dq_err=0
+PASS flash_attn_ext phase_q3-phase_q3 (D=256, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_q3 (D=256, n_batch=2, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_q3 (D=256, n_batch=16, mask_inf=1, nc=0): max_abs=0.000059 rel_l2=0.000387
+PASS flash_attn_ext phase_q2-phase_q2 (D=256, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q2-phase_q2 (D=256, n_batch=2, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q2-phase_q2 (D=256, n_batch=16, mask_inf=1, nc=0): max_abs=0.000054 rel_l2=0.000368
+PASS flash_attn_ext phase_e8-phase_e8 (D=256, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_e8-phase_e8 (D=256, n_batch=2, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_e8-phase_e8 (D=256, n_batch=16, mask_inf=1, nc=0): max_abs=0.000047 rel_l2=0.000364
+PASS flash_attn_ext phase_q2-phase_e8 (D=256, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q2-phase_e8 (D=256, n_batch=2, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q2-phase_e8 (D=256, n_batch=16, mask_inf=1, nc=0): max_abs=0.000048 rel_l2=0.000382
+PASS flash_attn_ext phase_q3-phase_q2 (D=256, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_q2 (D=256, n_batch=2, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_q2 (D=256, n_batch=16, mask_inf=1, nc=0): max_abs=0.000051 rel_l2=0.000370
+PASS flash_attn_ext phase_q3-phase_e8 (D=256, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_e8 (D=256, n_batch=2, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_e8 (D=256, n_batch=16, mask_inf=1, nc=0): max_abs=0.000047 rel_l2=0.000359
+PASS flash_attn_ext phase_q3-phase_q3 (D=256, n_batch=1, mask_inf=1, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_q3 (D=64, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_q3 (D=128, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q2-phase_e8 (D=128, n_batch=1, mask_inf=0, nc=0): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext phase_q3-phase_q3 (D=256, n_batch=16, mask_inf=1, nc=1): max_abs=0.000065 rel_l2=0.000391
+PASS flash_attn_ext phase_q2-phase_e8 (D=256, n_batch=16, mask_inf=1, nc=1): max_abs=0.000051 rel_l2=0.000395
+PASS flash_attn_ext_rows phase_q3-phase_q3 (D=256, ne3=2, pad=-1): max_abs=0.000000 rel_l2=0.000000
+PASS flash_attn_ext_rows phase_q2-phase_e8 (D=256, ne3=2, pad=-1): max_abs=0.000000 rel_l2=0.000000
+PASS lightning_indexer q4_0 (h=4, b=1): max_abs=0.000000
+PASS lightning_indexer q4_0 (h=4, b=16): max_abs=0.000448
+PASS lightning_indexer q4_0 (h=16, b=4): max_abs=0.000667
+PASS lightning_indexer q8_0 (h=4, b=1): max_abs=0.000000
+PASS lightning_indexer q8_0 (h=4, b=16): max_abs=0.000417
+PASS lightning_indexer q8_0 (h=16, b=4): max_abs=0.000700
+PASS lightning_indexer phase_q3 (h=4, b=1): max_abs=0.000000
+PASS lightning_indexer phase_q3 (h=4, b=16): max_abs=0.000586
+PASS lightning_indexer phase_q3 (h=16, b=4): max_abs=0.000863
+PASS lightning_indexer phase_q2 (h=4, b=1): max_abs=0.000000
+PASS lightning_indexer phase_q2 (h=4, b=16): max_abs=0.000341
+PASS lightning_indexer phase_q2 (h=16, b=4): max_abs=0.000978
+PASS lightning_indexer phase_e8 (h=4, b=1): max_abs=0.000000
+PASS lightning_indexer phase_e8 (h=4, b=16): max_abs=0.000348
+PASS lightning_indexer phase_e8 (h=16, b=4): max_abs=0.000850
+ALL PHASEATTN CUDA PARITY CHECKS PASSED
