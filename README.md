@@ -38,6 +38,7 @@ Measured end-to-end against `llama-server` (`predicted_n = 256`, server-reported
 | *v2 (`idx=q4_0` opt-in)* | *`26,260` / `25,700 MiB`* | *`+2.20` / `+2.75 GiB`* | *—* | *—* | *—* | *—* |
 
 - **v1 → v2 branchless kernel speedup:** Removing 8-way/28-way `switch` tables, eliminating `if (idx < 112)` E8 warp divergence, hoisting block scale `d`, and switching to single-byte quad loads lifted **`phase_q2/phase_e8` decode by `+20.3%` to `+26.7%`** (`56.6 → 68.1 tok/s` @128K, `65.6 → 83.1 tok/s` @8K) and **`phase_q3` by `+9.0%` to `+11.1%`** (`62.3 → 68.0 tok/s` @128K) — bringing both within **1.6%–3.7% of stock `q8_0` decode** and **100.1% of `q8_0` prefill** on `448 GB/s` GDDR7 Blackwell!
+- **End-to-end tool-use & reasoning parity (`phase_q3 / phase_q3`, `idx=q8_0`):** Verified **exact parity (`4/14` vs `4/14` stock `q8_0`)** on a blind 14-case deterministic agentic tool-use & reasoning holdout suite, with **`0` behavioral regressions** across golden and multi-turn trajectory checks (`0` GPU Xids).
 - **Exact VRAM accounting:** On `qwen4exp` (30 GDN recurrent layers + 10 QSA full-attention layers, `indexer_kpool_row=2`), `PHASEATTN_IDX_TYPE` defaults to **`q8_0`** to protect QSA sparse-pool recall (`+1.85–2.40 GiB` freed per `294K` slot; set `PHASEATTN_IDX_TYPE=q4_0` for `+2.20–2.75 GiB` per `294K` slot, scaling to **`+7.8–10.5 GiB`** at `1M` context).
 
 ---

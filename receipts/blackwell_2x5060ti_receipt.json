@@ -1,6 +1,6 @@
 {
   "schema": "phaseattn.cuda_blackwell_verification.v3",
-  "generated_utc": "2026-12-30T16:50:00Z",
+  "generated_utc": "2026-12-30T17:15:00Z",
   "upstream_phaseattn_repo": "jacksonjp0311-gif/phase-attn",
   "upstream_phaseattn_commit": "8ebb5d889f209819e020cd5fb1ddc75bcdc9578b",
   "llamacpp_base_commit": "7b923e60af99239b876f33c192b736623ab573cf",
@@ -147,5 +147,13 @@
       }
     ]
   },
-  "receipt_sha256": "ef5767d191649eace0e0504bec7a61524c8fb716dca899f2edba3aa06ce29a10"
+  "quality_verification_v2": {
+    "config": "phase_q3 / phase_q3 (PHASEATTN_IDX_TYPE=q8_0)",
+    "blind_deterministic_holdout_pass": "4/14",
+    "baseline_q8_0_holdout_pass": "4/14",
+    "behavioral_regressions": 0,
+    "gpu_xids": 0,
+    "verdict": "PARITY_PASS"
+  },
+  "receipt_sha256": "3ae925954ff8d013743ec42ba721c81a7aa646a68f87cf6c4fe2671cddcee1c3"
 }
